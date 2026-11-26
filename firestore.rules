@@ -1,0 +1,260 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 100 && slug.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string && username.size() >= 3 && username.size() <= 40 && username.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'tipstars18@gmail.com'
+      );
+    }
+
+    function isValidPublicUser(data) {
+      return data.keys().hasAll(['uid', 'username', 'fullName', 'country', 'accountType', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'fullName', 'country', 'accountType', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidUsername(data.username) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+        data.accountType in ['supporter', 'creator', 'organisation'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPrivateUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'emailVerified', 'mfaEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'emailVerified', 'mfaEnabled', 'marketingEmails', 'securityAlerts', 'inAppNotifications', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.emailVerified is bool &&
+        data.mfaEnabled is bool &&
+        (!('marketingEmails' in data) || data.marketingEmails is bool) &&
+        (!('securityAlerts' in data) || data.securityAlerts is bool) &&
+        (!('inAppNotifications' in data) || data.inAppNotifications is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreator(data) {
+      return data.keys().hasAll(['ownerUid', 'username', 'displayName', 'bio', 'category', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'username', 'displayName', 'bio', 'category', 'location', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidUsername(data.username) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.bio is string && data.bio.size() >= 10 && data.bio.size() <= 2000 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 64 &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['ownerUid', 'slug', 'creatorUsername', 'title', 'description', 'category', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'slug', 'creatorUsername', 'title', 'description', 'category', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidSlug(data.slug) &&
+        isValidUsername(data.creatorUsername) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() >= 15 && data.description.size() <= 5000 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOrganisation(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'country', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'name', 'country', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOrgMember(data) {
+      return data.keys().hasAll(['uid', 'memberRole', 'addedAt']) &&
+        data.keys().hasOnly(['uid', 'memberRole', 'addedAt']) &&
+        isValidId(data.uid) &&
+        data.memberRole in ['owner', 'manager', 'member'] &&
+        data.addedAt is timestamp;
+    }
+
+    // Connection test document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry (read-only by owner or admin; never self-written by client)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Public non-PII user profiles
+    match /users_public/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
+        isValidPublicUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isValidPublicUser(incoming()) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().username == existing().username &&
+          incoming().accountType == existing().accountType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'country'])
+        )
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Isolated PII and preferences
+    match /users_private/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
+        isValidPrivateUser(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isValidPrivateUser(incoming()) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mfaEnabled', 'marketingEmails', 'securityAlerts', 'inAppNotifications', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Public creator profiles
+    match /creators/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if true;
+      allow create: if isValidUsername(username) && isVerifiedUser() &&
+        isValidCreator(incoming()) &&
+        incoming().username == username &&
+        incoming().createdAt == request.time;
+      allow update: if isValidUsername(username) && isVerifiedUser() && isValidCreator(incoming()) && (
+        isAdmin() || (
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().username == existing().username &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'category', 'location'])
+        )
+      );
+      allow delete: if isValidUsername(username) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Public projects
+    match /projects/{slug} {
+      allow get: if isValidSlug(slug);
+      allow list: if true;
+      allow create: if isValidSlug(slug) && isVerifiedUser() &&
+        isValidProject(incoming()) &&
+        incoming().slug == slug &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/creators/$(incoming().creatorUsername)) &&
+        get(/databases/$(database)/documents/creators/$(incoming().creatorUsername)).data.ownerUid == request.auth.uid;
+      allow update: if isValidSlug(slug) && isVerifiedUser() && isValidProject(incoming()) && (
+        isAdmin() || (
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().slug == existing().slug &&
+          incoming().creatorUsername == existing().creatorUsername &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category'])
+        )
+      );
+      allow delete: if isValidSlug(slug) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Organisation workspaces strictly isolated to authorised members
+    match /organisations/{orgId} {
+      allow get: if isValidId(orgId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid ||
+        exists(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(orgId) && isVerifiedUser() &&
+        isValidOrganisation(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(orgId) && isVerifiedUser() && isValidOrganisation(incoming()) && (
+        isAdmin() || (
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country'])
+        )
+      );
+      allow delete: if isValidId(orgId) && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() && (
+          get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerUid == request.auth.uid ||
+          isOwner(memberId) ||
+          isAdmin()
+        );
+        allow list: if isValidId(orgId) && isVerifiedUser() && (
+          get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerUid == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() &&
+          isValidOrgMember(incoming()) &&
+          incoming().uid == memberId &&
+          incoming().addedAt == request.time &&
+          get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() &&
+          isValidOrgMember(incoming()) &&
+          get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerUid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().addedAt == existing().addedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberRole']);
+        allow delete: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() && (
+          get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerUid == request.auth.uid ||
+          isAdmin()
+        );
+      }
+    }
+  }
+}

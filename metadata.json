@@ -1,0 +1,6 @@
+{
+  "name": "TIPSTARS",
+  "description": "Discover remarkable people, support meaningful work and help great ideas move forward on TIPSTARS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
